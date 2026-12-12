@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.23)
+project(SoundCheck VERSION 0.1.0 LANGUAGES CXX)
+add_executable(SoundCheck WIN32 src/main.cpp)
+target_compile_features(SoundCheck PRIVATE cxx_std_20)
+target_compile_definitions(SoundCheck PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(SoundCheck PRIVATE user32 ole32)
+enable_testing()
+add_test(NAME AudioDeviceEnumeration COMMAND SoundCheck --self-test)
