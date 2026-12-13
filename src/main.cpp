@@ -1,4 +1,4 @@
-#include "speech.h"
+#include "agent.h"
 #include <mmsystem.h>
 
 namespace {
@@ -163,11 +163,102 @@ void play(const History& audio) {
     }
 }
 
+HWND askButton, voiceButton, question, answer;
+Monitor commandMic;
+Agent agent;
+Snapshot snapshot;
+Decision decision;
+std::jthread reasoning;
+std::atomic_bool ready=false;
+bool busy=false;
+ULONGLONG listenUntil=0;
+
+void showAnswer(const std::wstring& reply) {
+    SetWindowText(answer,reply.c_str());
+}
+
+void ask(std::wstring prompt,std::vector<short> audio={}) {
+    busy=true;
+    EnableWindow(askButton,FALSE);
+    EnableWindow(voiceButton,FALSE);
+    showAnswer(L"Needle 3 is checking the request locally...");
+    reasoning=std::jthread([prompt=std::move(prompt),audio=std::move(audio)] {
+        try {
+            winrt::init_apartment();
+            struct Cleanup {
+                ~Cleanup() {
+                    winrt::clear_factory_cache();
+                    winrt::uninit_apartment();
+                }
+            } cleanup;
+            decision=agent.ask(prompt,audio);
+        } catch(const wchar_t* error) {
+            decision={L"",L"",error};
+        } catch(...) {
+            decision={L"",L"",L"Command unavailable. Try a short typed request."};
+        }
+        ready=true;
+    });
+}
+
+void voice() {
+    if (busy) return;
+    if (!listenUntil) {
+        if (selected()<0) {showAnswer(L"Select a microphone first."); return;}
+        cancelReplay();
+        snapshot.read(monitor);
+        commandMic.start(sources[selected()].id);
+        listenUntil=GetTickCount64()+7000;
+        SetWindowText(voiceButton,L"Finish question");
+        EnableWindow(askButton,FALSE);
+        showAnswer(L"Listening for up to 7 seconds. Speak now, then click Finish question.");
+        return;
+    }
+    commandMic.stop();
+    listenUntil=0;
+    SetWindowText(voiceButton,L"Ask by voice");
+    auto audio=commandMic.history.mono();
+    commandMic.history={};
+    if (FAILED(commandMic.status) || audio.size()<rate/3) {
+        EnableWindow(askButton,TRUE);
+        showAnswer(L"Could not hear a question. Try again or type it.");
+        return;
+    }
+    ask(L"",std::move(audio));
+}
+
+void agentTick() {
+    if (listenUntil && GetTickCount64()>=listenUntil) voice();
+    if (!busy || !ready.exchange(false)) return;
+    reasoning.join();
+    busy=false;
+    EnableWindow(askButton,TRUE);
+    EnableWindow(voiceButton,TRUE);
+    if (!decision.error.empty()) {showAnswer(decision.error);return;}
+    auto tool=decision.tool;
+    SetWindowText(question,decision.request.c_str());
+    if (tool.empty()) {
+        showAnswer(L"Try asking about mic health, volume, clipping, stereo balance, noise or replay.");
+        return;
+    }
+    std::wstring prefix=decision.fallback ? L"Phrase fallback / " : L"Needle 3 / ";
+    prefix+=tool+L"   |   ";
+    if (tool!=L"replay") {
+        showAnswer(prefix+snapshot.report(tool));
+        return;
+    }
+    if (snapshot.flags.empty()) {showAnswer(prefix+L"No saved flags yet.");return;}
+    if (running) {showAnswer(prefix+L"Stop monitoring, then click Ask to replay the latest flag.");return;}
+    cancelReplay();
+    play(snapshot.flags.back().audio);
+    showAnswer(prefix+message+L"   /   "+advice[snapshot.flags.back().issue]);
+}
+
 void paint(HWND window) {
     PAINTSTRUCT ps;
     HDC target=BeginPaint(window,&ps);
     HDC dc=CreateCompatibleDC(target);
-    HBITMAP bitmap=CreateCompatibleBitmap(target,1010,538);
+    HBITMAP bitmap=CreateCompatibleBitmap(target,1010,636);
     auto oldBitmap=SelectObject(dc,bitmap);
     SetBkMode(dc,TRANSPARENT);
     auto fill=[&](int x,int y,int w,int h,COLORREF color) {
@@ -180,7 +271,7 @@ void paint(HWND window) {
         SetTextColor(dc,color);
         TextOut(dc,x,y,text.c_str(),int(text.size()));
     };
-    fill(0,0,1010,538,RGB(12,18,29));
+    fill(0,0,1010,636,RGB(12,18,29));
     label(26,16,L"SoundCheck",mint,title);
     label(410,29,L"MICROPHONE MONITOR",muted,normal);
     fill(26,119,588,139,RGB(23,34,49));
@@ -228,7 +319,7 @@ void paint(HWND window) {
     label(640,25,L"English transcript   /   Offline",mint,normal);
     label(640,385,L"[?]   Low confidence",muted,normal);
     label(640,420,L"Words around selected flag",mint,normal);
-    BitBlt(target,0,0,1010,538,dc,0,0,SRCCOPY);
+    BitBlt(target,0,0,1010,636,dc,0,0,SRCCOPY);
     SelectObject(dc,oldBitmap);
     DeleteObject(bitmap);
     DeleteDC(dc);
@@ -257,15 +348,34 @@ LRESULT CALLBACK handler(HWND w,UINT event,WPARAM key,LPARAM info) {
         SendMessage(transcript,EM_SETLIMITTEXT,0,0);
         showTimes=control(L"BUTTON",L"Word times",838,380,152,28,BS_AUTOCHECKBOX);
         excerpt=control(L"EDIT",L"",640,448,350,66,ES_READONLY|ES_MULTILINE|WS_VSCROLL);
+        question=control(L"EDIT",L"",26,531,635,32,WS_BORDER|ES_AUTOHSCROLL);
+        SendMessage(question,EM_SETLIMITTEXT,200,0);
+        askButton=control(L"BUTTON",L"Ask",671,529,100,36,0);
+        voiceButton=control(L"BUTTON",L"Ask by voice",781,529,209,36,0);
+        answer=control(L"STATIC",L"Offline agent   /   Try: Is my microphone working?   |   Check background noise   |   Replay the last flag",
+                       26,574,964,50,SS_LEFT|SS_NOPREFIX);
         SetTimer(w,1,40,nullptr);
         SetTimer(w,2,1500,nullptr);
         PostMessage(w,WM_TIMER,2,0);
         return 0;
     }
     case WM_COMMAND:
+        if ((HWND)info==voiceButton && HIWORD(key)==BN_CLICKED) {voice(); return 0;}
+        if ((HWND)info==askButton && HIWORD(key)==BN_CLICKED && !busy && !listenUntil) {
+            wchar_t prompt[201]{};
+            GetWindowText(question,prompt,201);
+            if (!*prompt) {showAnswer(L"Type a question or click Ask by voice.");return 0;}
+            snapshot.read(monitor);
+            ask(prompt);
+            return 0;
+        }
         if ((HWND)info==toggle && HIWORD(key)==BN_CLICKED) {
             if (running) stop(L"Stopped");
             else if (speech.done && selected()>=0) {
+                if (busy || listenUntil) {showAnswer(L"Finish the current question first.");return 0;}
+                snapshot={};
+                showAnswer(L"Monitoring. Ask about mic level, noise, clipping or stereo.");
+                SetWindowText(question,L"");
                 cancelReplay();
                 wave.clear();
                 SendMessage(flags,CB_RESETCONTENT,0,0);
@@ -298,6 +408,7 @@ LRESULT CALLBACK handler(HWND w,UINT event,WPARAM key,LPARAM info) {
         SetDCBrushColor((HDC)key,RGB(23,34,49));
         return LRESULT(GetStockObject(DC_BRUSH));
     case WM_TIMER:
+        agentTick();
         updateTranscript();
         if (!running && speech.done && !sources.empty() && !IsWindowEnabled(toggle))
             EnableWindow(toggle,TRUE);
@@ -329,6 +440,8 @@ LRESULT CALLBACK handler(HWND w,UINT event,WPARAM key,LPARAM info) {
         return 0;
     case WM_PAINT: paint(w); return 0;
     case WM_DESTROY:
+        commandMic.stop();
+        if (reasoning.joinable()) reasoning.join();
         monitor.stop();
         speech.thread.request_stop();
         if (speech.thread.joinable()) speech.thread.join();
@@ -355,7 +468,7 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int show) try {
     wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
     if (!RegisterClass(&wc)) return 1;
     DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;
-    RECT size{0,0,1010,538};
+    RECT size{0,0,1010,636};
     AdjustWindowRect(&size,style,FALSE);
     HWND window=CreateWindow(wc.lpszClassName,L"SoundCheck",style,CW_USEDEFAULT,CW_USEDEFAULT,
                              size.right-size.left,size.bottom-size.top,nullptr,nullptr,app,nullptr);
@@ -363,6 +476,10 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int show) try {
     ShowWindow(window,show);
     MSG msg;
     while (GetMessage(&msg,nullptr,0,0)>0) {
+        if (msg.message==WM_KEYDOWN && msg.wParam==VK_RETURN && GetFocus()==question) {
+            SendMessage(askButton,BM_CLICK,0,0);
+            continue;
+        }
         if (!IsDialogMessage(window,&msg)) {
             TranslateMessage(&msg);
             DispatchMessage(&msg);
