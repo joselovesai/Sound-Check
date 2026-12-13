@@ -132,7 +132,7 @@ void play(const History& audio) {
     bool amplify=SendMessage(boost,BM_GETCHECK,0,0)==BST_CHECKED;
     double gain = amplify ? std::clamp(12000.0/peak, 1.0, 8.0) : 1.0;
     wchar_t gainText[48];
-    swprintf_s(gainText,L"%.2fx replay gain",gain);
+    swprintf_s(gainText,L"%.1fx louder on replay",gain);
     replayLevel=gain==1.0 ? L"Original level" : gainText;
     for (short& sample : samples) sample = short(sample*gain);
     DWORD length = DWORD(samples.size()*2);
@@ -177,11 +177,22 @@ void showAnswer(const std::wstring& reply) {
     SetWindowText(answer,reply.c_str());
 }
 
+void collectEvidence() {
+    snapshot.read(monitor);
+    snapshot.transcript(speech);
+    snapshot.deviceId.clear();
+    snapshot.deviceName.clear();
+    if (selected()>=0) {
+        snapshot.deviceId=sources[selected()].id;
+        snapshot.deviceName=sources[selected()].name;
+    }
+}
+
 void ask(std::wstring prompt,std::vector<short> audio={}) {
     busy=true;
     EnableWindow(askButton,FALSE);
     EnableWindow(voiceButton,FALSE);
-    showAnswer(L"Needle 3 is checking the request locally...");
+    showAnswer(L"Checking your audio...");
     reasoning=std::jthread([prompt=std::move(prompt),audio=std::move(audio)] {
         try {
             winrt::init_apartment();
@@ -206,7 +217,7 @@ void voice() {
     if (!listenUntil) {
         if (selected()<0) {showAnswer(L"Select a microphone first."); return;}
         cancelReplay();
-        snapshot.read(monitor);
+        collectEvidence();
         commandMic.start(sources[selected()].id);
         listenUntil=GetTickCount64()+7000;
         SetWindowText(voiceButton,L"Finish question");
@@ -238,20 +249,18 @@ void agentTick() {
     auto tool=decision.tool;
     SetWindowText(question,decision.request.c_str());
     if (tool.empty()) {
-        showAnswer(L"Try asking about mic health, volume, clipping, stereo balance, noise or replay.");
+        showAnswer(L"Could you rephrase that? Try: Was the recording clear?");
         return;
     }
-    std::wstring prefix=decision.fallback ? L"Phrase fallback / " : L"Needle 3 / ";
-    prefix+=tool+L"   |   ";
     if (tool!=L"replay") {
-        showAnswer(prefix+snapshot.report(tool));
+        showAnswer(snapshot.report(tool));
         return;
     }
-    if (snapshot.flags.empty()) {showAnswer(prefix+L"No saved flags yet.");return;}
-    if (running) {showAnswer(prefix+L"Stop monitoring, then click Ask to replay the latest flag.");return;}
+    if (snapshot.flags.empty()) {showAnswer(L"I haven't flagged anything yet. Stop monitoring to replay the last 30 seconds.");return;}
+    if (running) {showAnswer(L"Stop monitoring, then click Ask to replay the latest flag.");return;}
     cancelReplay();
     play(snapshot.flags.back().audio);
-    showAnswer(prefix+message+L"   /   "+advice[snapshot.flags.back().issue]);
+    showAnswer(message+L"   /   "+advice[snapshot.flags.back().issue]);
 }
 
 void paint(HWND window) {
@@ -305,13 +314,12 @@ void paint(HWND window) {
         statusText=L"No signal. Check mic mute or select another input.";
     else if (running && gaps) statusText += L"   /   Gaps: " + std::to_wstring(gaps);
     label(26,271,statusText,running?mint:RGB(241,244,249),normal);
-    label(478,271,std::to_wstring(std::min<size_t>(30,frames/rate))+L" / 30 s in RAM",muted,normal);
-    label(26,365,channels==2 ? L"Stereo input   /   16 kHz mono replay" :
-          L"16 kHz mono replay",muted,normal);
-    label(480,365,L"Restart clears",muted,normal);
+    label(478,271,std::to_wstring(std::min<size_t>(30,frames/rate))+L" / 30 s saved",muted,normal);
+    label(26,365,L"Boost makes playback louder",muted,normal);
+    label(480,365,L"Replay only",muted,normal);
     auto points=score<0 ? std::wstring(L"--") : std::to_wstring(score);
     label(26,399,L"Signal score   "+points+L" / 100",mint,normal);
-    label(250,399,frames>=rate/10 ? std::to_wstring(level)+L" dBFS" : L"-- dBFS",muted,normal);
+    label(250,399,frames<rate/10 ? L"Waiting" : level<-60 ? L"Very quiet" : level<-40 ? L"Quiet" : level<-10 ? L"Normal level" : L"Loud",muted,normal);
     label(424,399,L"Saved flags   "+std::to_wstring(count)+L" / 5",muted,normal);
     if (issue>=0) label(26,431,advice[issue],RGB(255,191,105),normal);
     else label(26,431,running ? L"Stop to replay flagged moments." :
@@ -352,7 +360,7 @@ LRESULT CALLBACK handler(HWND w,UINT event,WPARAM key,LPARAM info) {
         SendMessage(question,EM_SETLIMITTEXT,200,0);
         askButton=control(L"BUTTON",L"Ask",671,529,100,36,0);
         voiceButton=control(L"BUTTON",L"Ask by voice",781,529,209,36,0);
-        answer=control(L"STATIC",L"Offline agent   /   Try: Is my microphone working?   |   Check background noise   |   Replay the last flag",
+        answer=control(L"STATIC",L"Ask me: Was the recording good?   |   What is my mic volume?   |   Should I repeat anything?",
                        26,574,964,50,SS_LEFT|SS_NOPREFIX);
         SetTimer(w,1,40,nullptr);
         SetTimer(w,2,1500,nullptr);
@@ -365,7 +373,7 @@ LRESULT CALLBACK handler(HWND w,UINT event,WPARAM key,LPARAM info) {
             wchar_t prompt[201]{};
             GetWindowText(question,prompt,201);
             if (!*prompt) {showAnswer(L"Type a question or click Ask by voice.");return 0;}
-            snapshot.read(monitor);
+            collectEvidence();
             ask(prompt);
             return 0;
         }
@@ -374,7 +382,7 @@ LRESULT CALLBACK handler(HWND w,UINT event,WPARAM key,LPARAM info) {
             else if (speech.done && selected()>=0) {
                 if (busy || listenUntil) {showAnswer(L"Finish the current question first.");return 0;}
                 snapshot={};
-                showAnswer(L"Monitoring. Ask about mic level, noise, clipping or stereo.");
+                showAnswer(L"Listening. Ask me how the recording sounds or what to improve.");
                 SetWindowText(question,L"");
                 cancelReplay();
                 wave.clear();

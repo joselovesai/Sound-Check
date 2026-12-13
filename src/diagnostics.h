@@ -4,14 +4,14 @@
 // Analyze unamplified 100 ms windows. All offsets are capture frames.
 enum Issue { Lost, Gap, Clip, Hum, Noise, Quiet, Jump, Balance, IssueCount };
 constexpr const wchar_t* advice[] = {
-    L"No input. Check mute and microphone connection.",
-    L"Audio gap. Check the connection and repeat the line.",
-    L"Possible clipping. Lower input gain.",
+    L"The mic went silent. Check mute and the connection.",
+    L"Sound may have cut out. Check the mic cable.",
+    L"A loud sound may have distorted the audio. Lower mic volume.",
     L"Possible electrical hum. Check cables and power.",
     L"Steady noise. Move away from the noise source.",
-    L"Low mic signal. Compare with replay boost off.",
+    L"Quiet section. Try listening with Boost replay off.",
     L"Sudden level change. Keep mic distance steady.",
-    L"Uneven channels. Check stereo routing."
+    L"One side is louder. Check your headphones."
 };
 struct Moment {
     size_t at;
@@ -27,6 +27,9 @@ struct Diagnostics {
     size_t processed = 0;
     std::array<size_t,IssueCount> until{};
     std::deque<Moment> moments;
+    std::array<size_t,IssueCount> last{};
+    size_t warnings=0;
+    int sessionPeak=0;
     int level = -96;
     int score = -1;
     int humCount=0, noiseCount=0, quietCount=0, silence=0, imbalance=0;
@@ -37,6 +40,8 @@ struct Diagnostics {
         bool fresh = !until[issue] || frame >= until[issue];
         until[issue] = frame + 2*rate;
         if (!fresh) return;
+        ++warnings;
+        last[issue]=frame;
         if (moments.size()==5) moments.pop_front();
         auto& event=moments.emplace_back(frame, issue);
         size_t first = frame > 2*rate ? frame-2*rate : 0;
@@ -80,6 +85,7 @@ struct Diagnostics {
                     a[k]=next;
                 }
             }
+            sessionPeak=std::max(sessionPeak,peak);
             processed+=block;
             double energy=std::max(left,right);
             level=int(std::round(10*std::log10(std::max(1.0,energy/block)/1073741824.0)));
