@@ -1,0 +1,11 @@
+SoundCheck | Windows x64 model benchmark
+Run python tools/benchmark.py from this folder with Python 3.11.
+Use python tools/benchmark.py --baseline to repeat the original naming test.
+Both use the included Microsoft Zira samples. The optional tools/speech.ps1 regenerates them.
+Each trial starts a separate process and measures wall time through process exit.
+Engine-reported peak MB excludes the rest of SoundCheck. Errors ignore case and punctuation.
+CSV outputs in build are replaced on each run. Tool calls are proposals only.
+Cactus Compute native Windows x64 runner 4.0.0 and unmodified model weights, Apache 2.0
+https://huggingface.co/Cactus-Compute/cactus
+https://huggingface.co/Cactus-Compute/whistle
+https://huggingface.co/Cactus-Compute/needle3

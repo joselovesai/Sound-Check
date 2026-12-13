@@ -1,0 +1,13 @@
+id,expected,text
+level,check_level,Check my microphone volume.
+quiet,check_level,Am I too quiet?
+clipping,check_clipping,Check for clipping.
+distortion,check_clipping,Did my voice sound distorted?
+balance,check_balance,Check the left and right audio channels.
+left,check_balance,Is sound only coming from the left?
+noise,check_noise,Measure the background noise.
+buzz,check_noise,Is there a buzzing sound in the background?
+ordinary,,We interviewed the team after school.
+statement,,I bought a microphone last month.
+question,,What time is the next meeting?
+speech,,The project was completed on Friday.

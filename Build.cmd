@@ -7,9 +7,10 @@ for /f "delims=" %%v in ('"%finder%" -latest -products * -requires Microsoft.Vis
 if not defined vsroot goto missing
 call "%vsroot%\VC\Auxiliary\Build\vcvars64.bat" || goto failed
 where cmake >nul 2>nul || goto missing
-cmake -S . -B build\native -G Ninja -DCMAKE_BUILD_TYPE=Release || goto failed
+cmake -S . -B build\native -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TRY_COMPILE_CONFIGURATION=Release || goto failed
 cmake --build build\native || goto failed
 ctest --test-dir build\native --output-on-failure || goto failed
+if /i "%~1"=="--check" exit /b 0
 start "" "build\native\SoundCheck.exe"
 exit /b 0
 :missing
