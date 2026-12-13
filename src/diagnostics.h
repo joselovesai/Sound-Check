@@ -28,6 +28,8 @@ struct Diagnostics {
     std::array<size_t,IssueCount> until{};
     std::deque<Moment> moments;
     std::array<size_t,IssueCount> last{};
+    std::array<size_t,IssueCount> first{},counts{};
+    size_t peakAt=0;
     size_t warnings=0;
     int sessionPeak=0;
     int level = -96;
@@ -40,6 +42,7 @@ struct Diagnostics {
         bool fresh = !until[issue] || frame >= until[issue];
         until[issue] = frame + 2*rate;
         if (!fresh) return;
+        if(!counts[issue]++) first[issue]=frame;
         ++warnings;
         last[issue]=frame;
         if (moments.size()==5) moments.pop_front();
@@ -85,6 +88,7 @@ struct Diagnostics {
                     a[k]=next;
                 }
             }
+            if(peak>sessionPeak) peakAt=processed+1;
             sessionPeak=std::max(sessionPeak,peak);
             processed+=block;
             double energy=std::max(left,right);

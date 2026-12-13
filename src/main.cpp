@@ -1,4 +1,6 @@
 #include "agent.h"
+#include <sapi.h>
+#pragma comment(lib,"sapi.lib")
 #include <mmsystem.h>
 
 namespace {
@@ -11,7 +13,11 @@ std::wstring message = L"Ready";
 std::vector<BYTE> wave;
 bool running = false;
 ULONGLONG replayEnd = 0;
+ComPtr<ISpVoice> narrator;
+bool reading=false;
 void cancelReplay() {
+    if(reading && narrator) narrator->Speak(nullptr,SPF_PURGEBEFORESPEAK,nullptr);
+    reading=false;
     PlaySound(nullptr,nullptr,0);
     replayEnd = 0;
     EnableWindow(boost,TRUE);
@@ -116,7 +122,7 @@ void refresh() {
 }
 
 void play(const History& audio) {
-    if (replayEnd) {
+    if (replayEnd || reading) {
         cancelReplay();
         message=L"Replay stopped";
         return;
@@ -178,6 +184,8 @@ void showAnswer(const std::wstring& reply) {
 }
 
 void collectEvidence() {
+    snapshot.live=running;
+    snapshot.finishing=!running && !speech.done;
     snapshot.read(monitor);
     snapshot.transcript(speech);
     snapshot.deviceId.clear();
@@ -252,15 +260,49 @@ void agentTick() {
         showAnswer(L"Could you rephrase that? Try: Was the recording clear?");
         return;
     }
-    if (tool!=L"replay") {
+    if(tool==L"stopAudio") {
+        cancelReplay();
+        showAnswer(L"Playback stopped.");
+        return;
+    }
+    if(tool!=L"replay" && tool!=L"firstClip" && tool!=L"read" && tool!=L"listen" && !tool.starts_with(L"play")) {
         showAnswer(snapshot.report(tool));
         return;
     }
-    if (snapshot.flags.empty()) {showAnswer(L"I haven't flagged anything yet. Stop monitoring to replay the last 30 seconds.");return;}
-    if (running) {showAnswer(L"Stop monitoring, then click Ask to replay the latest flag.");return;}
+    if(running) {showAnswer(L"Stop monitoring, then click Ask again so the mic won't pick up playback.");return;}
     cancelReplay();
-    play(snapshot.flags.back().audio);
-    showAnswer(message+L"   /   "+advice[snapshot.flags.back().issue]);
+    if(tool==L"read") {
+        if(snapshot.finishing) {showAnswer(L"Wait for the final words, then click Ask again.");return;}
+        if(snapshot.fullText.empty()) {showAnswer(L"I don't have words to read yet.");return;}
+        if(!narrator && SUCCEEDED(CoCreateInstance(CLSID_SpVoice,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&narrator)))) {
+            // Use the default Windows playback device even if SAPI has no output token.
+            ComPtr<ISpMMSysAudio> output;
+            if(SUCCEEDED(CoCreateInstance(CLSID_SpMMAudioOut,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&output))) &&
+               SUCCEEDED(output->SetDeviceId(WAVE_MAPPER))) narrator->SetOutput(output.Get(),TRUE);
+        }
+        if(!narrator || FAILED(narrator->Speak(snapshot.fullText.c_str(),SPF_ASYNC|SPF_IS_NOT_XML,nullptr))) {
+            showAnswer(L"Windows couldn't read aloud. The transcript is on the right.");
+            return;
+        }
+        reading=true;
+        SetWindowText(replay,L"Stop reading");
+        showAnswer(L"Reading the transcript aloud. To hear the original voice, ask me to play the recording.");
+        return;
+    }
+    if(tool==L"listen" || tool.starts_with(L"play")) {
+        if(!snapshot.frames) {showAnswer(L"No audio yet. Start monitoring first.");return;}
+        History tail;
+        size_t requested=tool==L"listen"?30:std::stoul(tool.substr(4));
+        tail.total=std::min(snapshot.frames,requested*rate);
+        for(size_t i=0;i<tail.total;++i) tail.data[i]=monitor.history.back(tail.total-1-i);
+        play(tail);
+        showAnswer(message+L"   /   Last "+std::to_wstring(tail.total/rate)+L" seconds.");
+        return;
+    }
+    if(snapshot.flags.empty()) {showAnswer(L"No saved warnings. Try saying: Play the recording.");return;}
+    auto& flag=tool==L"firstClip"?snapshot.flags.front():snapshot.flags.back();
+    play(flag.audio);
+    showAnswer(message+L"   /   "+advice[flag.issue]);
 }
 
 void paint(HWND window) {
@@ -417,6 +459,10 @@ LRESULT CALLBACK handler(HWND w,UINT event,WPARAM key,LPARAM info) {
         return LRESULT(GetStockObject(DC_BRUSH));
     case WM_TIMER:
         agentTick();
+        if(reading && narrator->WaitUntilDone(0)==S_OK) {
+            cancelReplay();
+            showAnswer(L"Finished reading the transcript.");
+        }
         updateTranscript();
         if (!running && speech.done && !sources.empty() && !IsWindowEnabled(toggle))
             EnableWindow(toggle,TRUE);
@@ -448,6 +494,8 @@ LRESULT CALLBACK handler(HWND w,UINT event,WPARAM key,LPARAM info) {
         return 0;
     case WM_PAINT: paint(w); return 0;
     case WM_DESTROY:
+        cancelReplay();
+        narrator.Reset();
         commandMic.stop();
         if (reasoning.joinable()) reasoning.join();
         monitor.stop();

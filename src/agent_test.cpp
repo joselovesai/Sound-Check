@@ -6,8 +6,32 @@ int main(int argc,char** argv) try {
     take.frames=take.total=rate*15;
     take.sessionPeak=take.peak=4500;
     take.words=35;
+    take.probability=32;
     take.speakingSpan=15;
     if (!take.report(L"quality").starts_with(L"Yes")) return 6;
+    auto check=[](std::wstring q,std::wstring expected) {
+        auto actual=validateTool(q,L"",0);
+        if(actual==expected) return true;
+        wprintf(L"%ls expected %ls got %ls\n",q.c_str(),expected.c_str(),actual.c_str());
+        return false;
+    };
+    const wchar_t* cases[][2]={
+        {L"read the recording over",L"read"},{L"rate my interview",L"rating"},
+        {L"play it back",L"listen"},{L"should I redo the interview?",L"retake"},
+        {L"how sure are you?",L"confidence"},{L"am I recording?",L"status"},
+        {L"how many unclear words?",L"uncertainCount"},{L"which words?",L"uncertain"},
+        {L"how was my setup?",L"quality"},{L"was the take good?",L"quality"},
+        {L"how was it?",L"quality"},{L"longest pause",L"pause"},
+        {L"what part should I check?",L"review"},{L"word confidence",L"wordConfidence"}};
+    for(auto& c:cases) if(!check(c[0],c[1])) return 9;
+    const std::pair<const wchar_t*,int> problems[]={{L"silence",Lost},{L"gaps",Gap},{L"clipping",Clip},{L"hum",Hum},{L"noise",Noise},{L"quiet",Quiet},{L"spikes",Jump},{L"imbalance",Balance}};
+    for(auto [term,kind]:problems) for(std::wstring act:{L"count",L"first",L"last",L"fix"}) {
+        auto id=act+std::to_wstring(kind);
+        if(!check(act+L" "+term,id) || take.report(id).empty()) return 10;
+    }
+    take.live=true;
+    if(!take.report(L"quality").starts_with(L"So far") || take.report(L"rating").find(L"/10")==std::wstring::npos || take.report(L"quality")==take.report(L"retake")) return 11;
+    take.live=false;
     take.last[Clip]=rate*7;
     if (take.report(L"quality").find(L"0:07")==std::wstring::npos) return 7;
     take.last={};
