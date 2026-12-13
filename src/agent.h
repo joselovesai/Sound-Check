@@ -76,6 +76,9 @@ inline std::wstring validateTool(std::wstring text, std::wstring proposed, doubl
         else action=L"last";
         return action+std::to_wstring(issue);
     }
+    if(any({L"good or bad",L"bad or good",L"not bad",L"wasn t",L"isn t"} )
+       && any({L"bad",L"good",L"poor"})) return L"verdict";
+    if(any({L"bad",L"poor",L"terrible",L"awful",L"unusable",L"not good",L"no good",L"not usable",L"not okay",L"not ok",L"rough",L"messed up"})) return L"negativeQuality";
     if(any({L"review",L"evaluate",L"assess",L"usable",L"keep it",L"ready to send",L"ready to post",L"publish"})) return L"quality";
     if(any({L"muted",L"mute",L"unmuted"})) return L"mute";
     if(any({L"which mic",L"what mic",L"which microphone",L"what microphone",L"input device"})) return L"device";
@@ -246,6 +249,12 @@ struct Snapshot {
             if(weak) return L"Listen to the uncertain words first. Repeat any line you can't follow.";
             return context+L"I'd keep this take. No need to start over. "+tip;
         }
+        if(tool==L"negativeQuality") {
+            if(serious) return context+L"There was a problem, but the whole take may still be usable. "+tip;
+            if(weak) return context+L"I can't tell if it was bad. Replay the words marked [?] to check.";
+            return context+L"No, it sounds usable. "+tip;
+        }
+        if(tool==L"verdict" && !serious && !weak) return context+L"I'd keep this take. "+tip;
         if(serious) return context+L"Review this spot before using it. "+tip;
         if(weak) return context+L"I'm unsure. Some words were hard to follow. Check the transcript against the audio.";
         return context+L"Yes, I'd keep it. "+tip;
@@ -313,7 +322,7 @@ struct Snapshot {
         if(tool==L"boost") return L"Boost replay makes quiet clips louder when you listen. Turn it off to hear the original level.";
         if(tool==L"status") return live?L"Yes, I'm monitoring now. Use a recorder if you need the full file.":L"Monitoring is off. Click Start monitoring to listen.";
         if(!frames) return L"Start monitoring and speak for a few seconds so I can check your recording.";
-        if(tool==L"quality" || tool==L"rating" || tool==L"confidence" || tool==L"wordConfidence" ||
+        if(tool==L"negativeQuality" || tool==L"verdict" || tool==L"quality" || tool==L"rating" || tool==L"confidence" || tool==L"wordConfidence" ||
            tool==L"review" || tool==L"advice" || tool==L"retake" || tool==L"clarity") return assessment(tool);
         if(!tool.empty() && tool.back()>=L'0' && tool.back()<L'0'+IssueCount) {
             int i=tool.back()-L'0';

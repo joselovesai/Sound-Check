@@ -1,7 +1,8 @@
-#include "audio.h"
+#include "activity.h"
 #include <cstdio>
 
 int main(int argc, char**) try {
+    if(!activeTimes(123,0) || activeTimes(0,0) || activeTimes(123,456)) return 8;
     History buffer;
     short stereo[] = {1, 3, -100, 50};
     buffer.append(nullptr, 30*rate-1, 1);

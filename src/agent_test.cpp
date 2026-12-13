@@ -32,10 +32,19 @@ int main(int argc,char** argv) try {
     take.live=true;
     if(!take.report(L"quality").starts_with(L"So far") || take.report(L"rating").find(L"/10")==std::wstring::npos || take.report(L"quality")==take.report(L"retake")) return 11;
     take.live=false;
+    auto answer=[&](const wchar_t* q){return take.report(validateTool(q,L"quality",1));};
+    take.last[Jump]=rate*15;
+    if(!answer(L"Was my recording good?").starts_with(L"Yes") ||
+       !answer(L"Was my recording bad?").starts_with(L"No,") ||
+       !answer(L"Was the interview poor?").starts_with(L"No,") ||
+       !answer(L"Was it not good?").starts_with(L"No,") ||
+       !answer(L"Good or bad?").starts_with(L"I'd keep")) return 12;
     take.last[Clip]=rate*7;
+    if(answer(L"Was it bad?").find(L"0:07")==std::wstring::npos) return 13;
     if (take.report(L"quality").find(L"0:07")==std::wstring::npos) return 7;
     take.last={};
     take.words=0;
+    if(answer(L"Was it bad?").starts_with(L"No,")) return 14;
     if(take.report(L"quality").starts_with(L"Yes")) return 8;
     Agent agent;
     const wchar_t* expected[]={L"diagnose",L"noise",L"replay",L"stereo",L"clipping",L"quality",L"volume",L"clarity",L"retake"};

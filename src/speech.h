@@ -40,6 +40,13 @@ struct Whistle {
         feed=process;
         finish=stop;
     }
+    void prepare() {
+        load();
+        std::vector<float> silence(rate,0.f);
+        int result=feed(silence.data(),int(silence.size()),"en",nullptr,output.data(),int(output.size()));
+        int ended=finish(output.data(),int(output.size()));
+        if(result<0 || ended<0) throw L"Could not prepare speech recognition. Try again.";
+    }
     void close() {
         if (streaming) {
             finish(output.data(),int(output.size()));
@@ -88,14 +95,14 @@ struct Transcriber {
         std::vector<float> pcm;
         pcm.reserve(rate);
         while (!cancel.stop_requested()) {
-            // Copy only the next second. No inference runs under the capture lock.
+            // Copy only the next half second. No inference runs under the capture lock.
             bool last=closing.load();
             {
                 std::lock_guard guard(monitor.lock);
                 size_t available=monitor.history.total-cursor;
                 if (available>monitor.history.data.size())
                     throw L"Transcript stopped because processing fell behind.";
-                chunk.total=last ? std::min<size_t>(rate,available) : (available>=rate ? rate:0);
+                chunk.total=last ? std::min<size_t>(rate,available) : (available>=rate/2 ? rate/2:0);
                 for (size_t i=0;i<chunk.total;++i)
                     chunk.data[i]=monitor.history.data[(cursor+i)%monitor.history.data.size()];
             }
@@ -121,7 +128,7 @@ struct Transcriber {
         done=false;
         words.clear();
         draft.clear();
-        status=L"Loading Whistle...";
+        status=engine.feed ? L"Opening microphone..." : L"Preparing...";
         ++revision;
         thread=std::jthread([this,&monitor](std::stop_token cancel) {
             std::wstring error;

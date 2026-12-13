@@ -35,12 +35,13 @@ int main() {
     expect(Hum);
     feed(16,0,4000);
     expect(Noise);
+    stats={}; audio={};
     feed(30,220,300);
     if (stats.until[Quiet]) return 8;
-    feed(8,220,120);
+    feed(3,220,120);
     if (stats.until[Quiet]) return 9;
-    feed(12,220,120);
-    if (stats.score!=100) return 10;
+    feed(1,220,120);
+    if (stats.score>=100) return 10;
     expect(Quiet);
     feed(1,220,5000);
     expect(Jump);
@@ -55,5 +56,14 @@ int main() {
     if (stats.moments.size()!=5 || stats.score!=100) return 6;
     for(auto& event:stats.moments)
         if(event.audio.mono().size()!=4*rate) return 7;
+    stats={}; audio={};
+    feed(12,210,5000);
+    feed(4,900,480);
+    expect(Quiet);
+    if(stats.last[Quiet]!=12*Diagnostics::block+1) return 11;
+    feed(30,210,5000);
+    if(stats.active()!=-1 || stats.moments.back().audio.total!=rate*32/10+1) return 12;
+    feed(2,210,29500);
+    expect(Clip);
     return 0;
 }

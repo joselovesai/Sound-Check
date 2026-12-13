@@ -9,6 +9,7 @@ int main(int argc,char** argv) {
     if(input.empty()) return 2;
     Monitor monitor;
     Transcriber speech;
+    speech.engine.prepare();
     for(int pass=0;pass<2;++pass) {
         monitor.history={};
         monitor.history.append(nullptr,pass*rate,1);
