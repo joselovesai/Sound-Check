@@ -1,4 +1,4 @@
-#include "audio.h"
+#include "speech.h"
 #include <mmsystem.h>
 
 namespace {
@@ -18,8 +18,54 @@ void cancelReplay() {
 constexpr COLORREF mint = RGB(102,241,198);
 constexpr COLORREF muted = RGB(166,183,203);
 
+Transcriber speech;
+HWND transcript, excerpt, heading, showTimes;
+unsigned shownRevision=0;
+size_t focusFrame=0;
+bool reviewing=false;
+std::wstring stamp(double time) {
+    int seconds=int(time);
+    return std::to_wstring(seconds/60)+L":"+(seconds%60<10?L"0":L"")+
+           std::to_wstring(seconds%60)+L"."+std::to_wstring(int(time*10)%10);
+}
+void updateTranscript(bool force=false) {
+    std::lock_guard guard(speech.lock);
+    if (!force && shownRevision==speech.revision) return;
+    shownRevision=speech.revision;
+    std::wstring lines, quote;
+    double focus=double(focusFrame)/rate;
+    bool detailed=SendMessage(showTimes,BM_GETCHECK,0,0)==BST_CHECKED;
+    double previous=-10;
+    for (const auto& word:speech.words) {
+        bool uncertain=word.probability<0.55;
+        if (detailed || word.begin-previous>0.65) {
+            if (!lines.empty()) lines+=L"\r\n";
+            lines+=stamp(word.begin)+L"   ";
+        }
+        lines+=word.text+(uncertain?L" [?] ":L" ");
+        previous=word.end;
+        if (reviewing && word.end>focus-2 && word.begin<focus+2)
+            quote+=word.text+(uncertain?L" [?] ":L" ");
+    }
+    if (!speech.draft.empty()) lines+=L"\r\nDraft   "+speech.draft;
+    SetWindowText(transcript,lines.c_str());
+    SendMessage(transcript,EM_SETSEL,lines.size(),lines.size());
+    SendMessage(transcript,EM_SCROLLCARET,0,0);
+    SetWindowText(heading,speech.status.c_str());
+    if (reviewing && quote.empty()) quote=L"No matching words yet.";
+    SetWindowText(excerpt,quote.c_str());
+}
+void reviewSelection() {
+    auto index=SendMessage(flags,CB_GETCURSEL,0,0);
+    reviewing=index>=0 && size_t(index)<monitor.diagnostics.moments.size();
+    if (reviewing) focusFrame=monitor.diagnostics.moments[index].at;
+    updateTranscript(true);
+}
+
 void stop(const std::wstring& reason) {
     monitor.stop();
+    speech.closing=true;
+    EnableWindow(toggle,speech.done && !sources.empty());
     running = false;
     SendMessage(flags,CB_RESETCONTENT,0,0);
     for (auto& event : monitor.diagnostics.moments) {
@@ -32,6 +78,7 @@ void stop(const std::wstring& reason) {
     EnableWindow(flags,any);
     EnableWindow(playFlag,any);
     if (any) SendMessage(flags,CB_SETCURSEL,monitor.diagnostics.moments.size()-1,0);
+    reviewSelection();
     message = reason;
     SetWindowText(toggle,L"Start monitoring");
     EnableWindow(picker,TRUE);
@@ -61,7 +108,7 @@ void refresh() {
     }
     sources = std::move(next);
     SendMessage(picker,CB_SETCURSEL,match<0 ? 0 : match,0);
-    EnableWindow(toggle,!sources.empty());
+    EnableWindow(toggle,!sources.empty() && (running || speech.done));
     if (sources.empty()) message=L"No microphone connected";
     else if (id.empty()) message=L"Ready";
 }
@@ -113,7 +160,7 @@ void paint(HWND window) {
     PAINTSTRUCT ps;
     HDC target=BeginPaint(window,&ps);
     HDC dc=CreateCompatibleDC(target);
-    HBITMAP bitmap=CreateCompatibleBitmap(target,640,538);
+    HBITMAP bitmap=CreateCompatibleBitmap(target,1010,538);
     auto oldBitmap=SelectObject(dc,bitmap);
     SetBkMode(dc,TRANSPARENT);
     auto fill=[&](int x,int y,int w,int h,COLORREF color) {
@@ -126,7 +173,7 @@ void paint(HWND window) {
         SetTextColor(dc,color);
         TextOut(dc,x,y,text.c_str(),int(text.size()));
     };
-    fill(0,0,640,538,RGB(12,18,29));
+    fill(0,0,1010,538,RGB(12,18,29));
     label(26,16,L"SoundCheck",mint,title);
     label(410,29,L"MICROPHONE MONITOR",muted,normal);
     fill(26,119,588,139,RGB(23,34,49));
@@ -171,7 +218,10 @@ void paint(HWND window) {
     if (issue>=0) label(26,431,advice[issue],RGB(255,191,105),normal);
     else label(26,431,running ? L"Stop to replay flagged moments." :
                (count ? L"Select a flagged moment to replay it." : L"No flagged moments."),muted,normal);
-    BitBlt(target,0,0,640,538,dc,0,0,SRCCOPY);
+    label(640,25,L"English transcript   /   Offline",mint,normal);
+    label(640,385,L"[?]   Low confidence",muted,normal);
+    label(640,420,L"Words around selected flag",mint,normal);
+    BitBlt(target,0,0,1010,538,dc,0,0,SRCCOPY);
     SelectObject(dc,oldBitmap);
     DeleteObject(bitmap);
     DeleteDC(dc);
@@ -193,6 +243,11 @@ LRESULT CALLBACK handler(HWND w,UINT event,WPARAM key,LPARAM info) {
         flags=control(L"COMBOBOX",L"",26,467,446,220,CBS_DROPDOWNLIST|WS_DISABLED|WS_VSCROLL);
         SendMessage(flags,CB_SETDROPPEDWIDTH,580,0);
         playFlag=control(L"BUTTON",L"Play flag",482,463,132,34,WS_DISABLED);
+        heading=control(L"STATIC",L"Ready",640,60,350,42,SS_LEFT);
+        transcript=control(L"EDIT",L"",640,105,350,266,ES_READONLY|ES_MULTILINE|WS_VSCROLL);
+        SendMessage(transcript,EM_SETLIMITTEXT,0,0);
+        showTimes=control(L"BUTTON",L"Word times",838,380,152,28,BS_AUTOCHECKBOX);
+        excerpt=control(L"EDIT",L"",640,448,350,66,ES_READONLY|ES_MULTILINE|WS_VSCROLL);
         SetTimer(w,1,40,nullptr);
         SetTimer(w,2,1500,nullptr);
         PostMessage(w,WM_TIMER,2,0);
@@ -201,7 +256,7 @@ LRESULT CALLBACK handler(HWND w,UINT event,WPARAM key,LPARAM info) {
     case WM_COMMAND:
         if ((HWND)info==toggle && HIWORD(key)==BN_CLICKED) {
             if (running) stop(L"Stopped");
-            else if (selected()>=0) {
+            else if (speech.done && selected()>=0) {
                 cancelReplay();
                 wave.clear();
                 SendMessage(flags,CB_RESETCONTENT,0,0);
@@ -212,9 +267,14 @@ LRESULT CALLBACK handler(HWND w,UINT event,WPARAM key,LPARAM info) {
                 SetWindowText(toggle,L"Stop monitoring");
                 message=L"Opening microphone...";
                 running=true;
+                reviewing=false;
                 monitor.start(sources[selected()].id);
+                speech.start(monitor);
+                updateTranscript(true);
             }
         } else if ((HWND)info==replay && !running) play(monitor.history);
+        else if ((HWND)info==flags && !running && HIWORD(key)==CBN_SELCHANGE) reviewSelection();
+        else if ((HWND)info==showTimes && HIWORD(key)==BN_CLICKED) updateTranscript(true);
         else if ((HWND)info==playFlag && !running && HIWORD(key)==BN_CLICKED) {
             auto index=SendMessage(flags,CB_GETCURSEL,0,0);
             if (index>=0 && size_t(index)<monitor.diagnostics.moments.size()) {
@@ -223,7 +283,15 @@ LRESULT CALLBACK handler(HWND w,UINT event,WPARAM key,LPARAM info) {
             }
         }
         return 0;
+    case WM_CTLCOLORSTATIC:
+        SetTextColor((HDC)key,RGB(228,239,245));
+        SetBkColor((HDC)key,RGB(23,34,49));
+        SetDCBrushColor((HDC)key,RGB(23,34,49));
+        return LRESULT(GetStockObject(DC_BRUSH));
     case WM_TIMER:
+        updateTranscript();
+        if (!running && speech.done && !sources.empty() && !IsWindowEnabled(toggle))
+            EnableWindow(toggle,TRUE);
         if (replayEnd && GetTickCount64() >= replayEnd) {
             replayEnd=0;
             SetWindowText(replay,L"Replay buffer");
@@ -252,6 +320,8 @@ LRESULT CALLBACK handler(HWND w,UINT event,WPARAM key,LPARAM info) {
     case WM_PAINT: paint(w); return 0;
     case WM_DESTROY:
         monitor.stop();
+        speech.thread.request_stop();
+        if (speech.thread.joinable()) speech.thread.join();
         PlaySound(nullptr,nullptr,0);
         PostQuitMessage(0);
         return 0;
@@ -275,7 +345,7 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int show) try {
     wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
     if (!RegisterClass(&wc)) return 1;
     DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;
-    RECT size{0,0,640,538};
+    RECT size{0,0,1010,538};
     AdjustWindowRect(&size,style,FALSE);
     HWND window=CreateWindow(wc.lpszClassName,L"SoundCheck",style,CW_USEDEFAULT,CW_USEDEFAULT,
                              size.right-size.left,size.bottom-size.top,nullptr,nullptr,app,nullptr);
