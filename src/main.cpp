@@ -4,7 +4,8 @@
 namespace {
 Monitor monitor;
 std::vector<Input> sources;
-HWND picker, toggle, replay, flags, playFlag;
+HWND picker, toggle, replay, flags, playFlag, boost;
+std::wstring replayLevel;
 HFONT normal, title;
 std::wstring message = L"Ready";
 std::vector<BYTE> wave;
@@ -13,6 +14,7 @@ ULONGLONG replayEnd = 0;
 void cancelReplay() {
     PlaySound(nullptr,nullptr,0);
     replayEnd = 0;
+    EnableWindow(boost,TRUE);
     SetWindowText(replay,L"Replay buffer");
 }
 constexpr COLORREF mint = RGB(102,241,198);
@@ -127,7 +129,11 @@ void play(const History& audio) {
         return;
     }
     // Gain applies only to playback. Preserve levels for diagnostics.
-    double gain = std::clamp(12000.0/peak, 1.0, 8.0);
+    bool amplify=SendMessage(boost,BM_GETCHECK,0,0)==BST_CHECKED;
+    double gain = amplify ? std::clamp(12000.0/peak, 1.0, 8.0) : 1.0;
+    wchar_t gainText[48];
+    swprintf_s(gainText,L"%.2fx replay gain",gain);
+    replayLevel=gain==1.0 ? L"Original level" : gainText;
     for (short& sample : samples) sample = short(sample*gain);
     DWORD length = DWORD(samples.size()*2);
     wave.resize(44 + length);
@@ -152,7 +158,8 @@ void play(const History& audio) {
     else {
         replayEnd=GetTickCount64()+samples.size()*1000/rate;
         SetWindowText(replay,L"Stop replay");
-        message=L"Playing on Windows default output";
+        EnableWindow(boost,FALSE);
+        message=L"Playing   /   "+replayLevel;
     }
 }
 
@@ -210,7 +217,7 @@ void paint(HWND window) {
     label(478,271,std::to_wstring(std::min<size_t>(30,frames/rate))+L" / 30 s in RAM",muted,normal);
     label(26,365,channels==2 ? L"Stereo input   /   16 kHz mono replay" :
           L"16 kHz mono replay",muted,normal);
-    label(426,365,L"Restart clears audio",muted,normal);
+    label(480,365,L"Restart clears",muted,normal);
     auto points=score<0 ? std::wstring(L"--") : std::to_wstring(score);
     label(26,399,L"Signal score   "+points+L" / 100",mint,normal);
     label(250,399,frames>=rate/10 ? std::to_wstring(level)+L" dBFS" : L"-- dBFS",muted,normal);
@@ -240,6 +247,8 @@ LRESULT CALLBACK handler(HWND w,UINT event,WPARAM key,LPARAM info) {
         picker=control(L"COMBOBOX",L"",26,74,588,300,CBS_DROPDOWNLIST|WS_VSCROLL);
         toggle=control(L"BUTTON",L"Start monitoring",26,310,286,40,WS_DISABLED);
         replay=control(L"BUTTON",L"Replay buffer",326,310,288,40,WS_DISABLED);
+        boost=control(L"BUTTON",L"Boost replay",327,358,145,29,BS_AUTOCHECKBOX);
+        SendMessage(boost,BM_SETCHECK,BST_CHECKED,0);
         flags=control(L"COMBOBOX",L"",26,467,446,220,CBS_DROPDOWNLIST|WS_DISABLED|WS_VSCROLL);
         SendMessage(flags,CB_SETDROPPEDWIDTH,580,0);
         playFlag=control(L"BUTTON",L"Play flag",482,463,132,34,WS_DISABLED);
@@ -295,7 +304,8 @@ LRESULT CALLBACK handler(HWND w,UINT event,WPARAM key,LPARAM info) {
         if (replayEnd && GetTickCount64() >= replayEnd) {
             replayEnd=0;
             SetWindowText(replay,L"Replay buffer");
-            message=L"Replay finished";
+            EnableWindow(boost,TRUE);
+            message=L"Replay finished   /   "+replayLevel;
         }
         if (key==2) {
             try { refresh(); }

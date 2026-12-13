@@ -23,7 +23,7 @@ int main() {
             printf("Missed issue %d\n",issue);
             std::exit(1);
         }
-        if (stats.score>=100) std::exit(2);
+        if (issue!=Quiet && stats.score>=100) std::exit(2);
     };
     feed(25,220,3400);
     if (stats.score!=100 || !stats.moments.empty()) return 3;
@@ -35,7 +35,12 @@ int main() {
     expect(Hum);
     feed(16,0,4000);
     expect(Noise);
-    feed(8,220,150);
+    feed(30,220,300);
+    if (stats.until[Quiet]) return 8;
+    feed(8,220,120);
+    if (stats.until[Quiet]) return 9;
+    feed(12,220,120);
+    if (stats.score!=100) return 10;
     expect(Quiet);
     feed(1,220,5000);
     expect(Jump);

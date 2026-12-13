@@ -9,7 +9,7 @@ constexpr const wchar_t* advice[] = {
     L"Possible clipping. Lower input gain.",
     L"Possible electrical hum. Check cables and power.",
     L"Steady noise. Move away from the noise source.",
-    L"Low voice level. Move closer to the mic.",
+    L"Low mic signal. Compare with replay boost off.",
     L"Sudden level change. Keep mic distance steady.",
     L"Uneven channels. Check stereo routing."
 };
@@ -97,16 +97,18 @@ struct Diagnostics {
             hadSignal |= level>-59;
             humCount=hum ? humCount+1:0;
             noiseCount=level>-43 && crossings>410 ? noiseCount+1:0;
-            quietCount=voiced && level<-41 ? quietCount+1:0;
+            // Require both low average energy and weak peaks for two seconds.
+            // This measures input headroom only, not intelligibility.
+            quietCount=voiced && level<=-50 && peak<256 ? std::min(20,quietCount+1):0;
             imbalance=channels==2 && level>-43 && std::min(left,right)*100<energy ? imbalance+1:0;
             if (humCount>=8) flag(Hum,processed,history);
             if (noiseCount>=15) flag(Noise,processed,history);
-            if (quietCount>=6) flag(Quiet,processed,history);
+            if (quietCount>=20) flag(Quiet,processed,history);
             if (imbalance>=15) flag(Balance,processed,history);
             if (previous>-56 && level>-56 && std::abs(level-previous)>=20)
                 flag(Jump,processed,history);
             previous=level;
-            constexpr int penalty[]={100,45,40,20,25,15,10,10};
+            constexpr int penalty[]={100,45,40,20,25,0,10,10};
             int points=100;
             for(int i=0;i<IssueCount;++i)
                 if (until[i]>processed) points-=penalty[i];
