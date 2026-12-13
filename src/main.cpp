@@ -9,6 +9,12 @@ HFONT normal, title;
 std::wstring message = L"Ready";
 std::vector<BYTE> wave;
 bool running = false;
+ULONGLONG replayEnd = 0;
+void cancelReplay() {
+    PlaySound(nullptr,nullptr,0);
+    replayEnd = 0;
+    SetWindowText(replay,L"Replay buffer");
+}
 constexpr COLORREF mint = RGB(102,241,198);
 constexpr COLORREF muted = RGB(166,183,203);
 
@@ -46,8 +52,21 @@ void refresh() {
 }
 
 void play() {
-    PlaySound(nullptr,nullptr,0);
+    if (replayEnd) {
+        cancelReplay();
+        message=L"Replay stopped";
+        return;
+    }
     auto samples = monitor.history.mono();
+    int peak = 0;
+    for (int sample : samples) peak = std::max(peak, std::abs(sample));
+    if (peak < 8) {
+        message=L"Silent input. Check mic mute or choose another mic.";
+        return;
+    }
+    // Gain applies only to playback. Preserve levels for diagnostics.
+    double gain = std::clamp(12000.0/peak, 1.0, 8.0);
+    for (short& sample : samples) sample = short(sample*gain);
     DWORD length = DWORD(samples.size()*2);
     wave.resize(44 + length);
     auto put = [](int index, DWORD value, int count=4) {
@@ -68,6 +87,11 @@ void play() {
     memcpy(wave.data()+44,samples.data(),length);
     if (!PlaySound(reinterpret_cast<LPCWSTR>(wave.data()),nullptr,
                    SND_MEMORY|SND_ASYNC|SND_NODEFAULT)) message=L"Playback unavailable";
+    else {
+        replayEnd=GetTickCount64()+samples.size()*1000/rate;
+        SetWindowText(replay,L"Stop replay");
+        message=L"Playing on Windows default output";
+    }
 }
 
 void paint(HWND window) {
@@ -110,7 +134,9 @@ void paint(HWND window) {
         fill(33+i*4,188-height,2,1+2*height,peaks[i]?mint:muted);
     }
     auto statusText = message;
-    if (running && gaps) statusText += L"   /   Gaps: " + std::to_wstring(gaps);
+    if (running && frames >= 2*rate && *std::max_element(peaks.begin(),peaks.end()) < 8)
+        statusText=L"No signal. Check mic mute or select another input.";
+    else if (running && gaps) statusText += L"   /   Gaps: " + std::to_wstring(gaps);
     label(26,271,statusText,running?mint:RGB(241,244,249),normal);
     label(478,271,std::to_wstring(std::min<size_t>(30,frames/rate))+L" / 30 s in RAM",muted,normal);
     label(26,365,channels==2 ? L"Stereo input   /   16 kHz mono replay" :
@@ -144,7 +170,7 @@ LRESULT CALLBACK handler(HWND w,UINT event,WPARAM key,LPARAM info) {
         if ((HWND)info==toggle && HIWORD(key)==BN_CLICKED) {
             if (running) stop(L"Stopped");
             else if (selected()>=0) {
-                PlaySound(nullptr,nullptr,0);
+                cancelReplay();
                 wave.clear();
                 EnableWindow(replay,FALSE);
                 EnableWindow(picker,FALSE);
@@ -156,6 +182,11 @@ LRESULT CALLBACK handler(HWND w,UINT event,WPARAM key,LPARAM info) {
         } else if ((HWND)info==replay && !running) play();
         return 0;
     case WM_TIMER:
+        if (replayEnd && GetTickCount64() >= replayEnd) {
+            replayEnd=0;
+            SetWindowText(replay,L"Replay buffer");
+            message=L"Replay finished";
+        }
         if (key==2) {
             try { refresh(); }
             catch(HRESULT) { stop(L"Audio service unavailable. Retrying..."); }
@@ -219,4 +250,3 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int show) try {
     DeleteObject(title);
     return 0;
 } catch (HRESULT) { return 1; }
-

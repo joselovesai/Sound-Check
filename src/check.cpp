@@ -11,6 +11,12 @@ int main(int argc, char**) try {
         buffer.back(0).right!=50) return 1;
     buffer.append(stereo,1,1);
     if (buffer.back(0).right!=1) return 2;
+    History opposite, uneven;
+    short reversed[] = {2000,-2000};
+    short weak[] = {5,2000};
+    opposite.append(reversed,1,2);
+    uneven.append(weak,1,2);
+    if (opposite.mono().back()!=2000 || uneven.mono().back()!=2000) return 6;
     if (argc == 1) return 0;
     Apartment apartment;
     auto list = inputs();

@@ -72,9 +72,21 @@ struct History {
     Frame back(size_t offset) const { return data[(total-1-offset) % data.size()]; }
     std::vector<short> mono() const {
         std::vector<short> audio(std::min(total, data.size()));
+        double left = 0, right = 0, sum = 0;
+        for (size_t i = 0; i < audio.size(); ++i) {
+            auto frame = back(i);
+            left += double(frame.left)*frame.left;
+            right += double(frame.right)*frame.right;
+            double both = double(frame.left)+frame.right;
+            sum += both*both;
+        }
+        // Avoid losing speech to a dead channel or opposite polarities.
+        bool useOne = std::min(left,right)*16 < std::max(left,right) ||
+                      sum < 0.10*(left+right);
         for (size_t i = 0; i < audio.size(); ++i) {
             auto frame = back(audio.size()-1-i);
-            audio[i] = short((int(frame.left)+frame.right)/2);
+            if (useOne) audio[i] = left >= right ? frame.left : frame.right;
+            else audio[i] = short((int(frame.left)+frame.right)/2);
         }
         return audio;
     }
@@ -112,17 +124,34 @@ struct Monitor {
         auto devices = enumerator();
         ComPtr<IMMDevice> device;
         check(devices->GetDevice(id.c_str(), &device));
+        auto openStream = [&](bool raw, WORD& count) {
+            ComPtr<IAudioClient> client;
+            check(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client));
+            ComPtr<IAudioClient2> advanced;
+            if (raw) {
+                check(client.As(&advanced));
+                AudioClientProperties properties{sizeof(AudioClientProperties), FALSE,
+                                                 AudioCategory_Other, AUDCLNT_STREAMOPTIONS_RAW};
+                check(advanced->SetClientProperties(&properties));
+            }
+            WAVEFORMATEX* mix;
+            check(client->GetMixFormat(&mix));
+            count = mix->nChannels >= 2 ? 2 : 1;
+            CoTaskMemFree(mix);
+            // Windows resamples the shared input before delivering signed PCM.
+            WAVEFORMATEX format{WAVE_FORMAT_PCM,count,rate,rate*count*2,WORD(count*2),16,0};
+            check(client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+                  AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                  5000000,0,&format,nullptr));
+            return client;
+        };
+        WORD count = 0;
         ComPtr<IAudioClient> client;
-        check(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client));
-        WAVEFORMATEX* mix;
-        check(client->GetMixFormat(&mix));
-        WORD count = mix->nChannels >= 2 ? 2 : 1;
-        CoTaskMemFree(mix);
-        // Windows resamples the shared input before delivering signed PCM.
-        WAVEFORMATEX format{WAVE_FORMAT_PCM,count,rate,rate*count*2,WORD(count*2),16,0};
-        check(client->Initialize(AUDCLNT_SHAREMODE_SHARED,
-              AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-              5000000,0,&format,nullptr));
+        try {
+            client = openStream(true, count);
+        } catch (HRESULT) {
+            client = openStream(false, count);
+        }
         ComPtr<IAudioCaptureClient> stream;
         check(client->GetService(IID_PPV_ARGS(&stream)));
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
@@ -154,4 +183,3 @@ struct Monitor {
         client->Stop();
     }
 };
-
