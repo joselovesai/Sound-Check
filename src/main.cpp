@@ -4,7 +4,7 @@
 namespace {
 Monitor monitor;
 std::vector<Input> sources;
-HWND picker, toggle, replay;
+HWND picker, toggle, replay, flags, playFlag;
 HFONT normal, title;
 std::wstring message = L"Ready";
 std::vector<BYTE> wave;
@@ -21,6 +21,17 @@ constexpr COLORREF muted = RGB(166,183,203);
 void stop(const std::wstring& reason) {
     monitor.stop();
     running = false;
+    SendMessage(flags,CB_RESETCONTENT,0,0);
+    for (auto& event : monitor.diagnostics.moments) {
+        auto seconds=event.at/rate;
+        std::wstring line=std::to_wstring(seconds/60)+L":"+(seconds%60<10 ? L"0":L"")+
+            std::to_wstring(seconds%60)+L"   "+advice[event.issue];
+        SendMessage(flags,CB_ADDSTRING,0,LPARAM(line.c_str()));
+    }
+    bool any=!monitor.diagnostics.moments.empty();
+    EnableWindow(flags,any);
+    EnableWindow(playFlag,any);
+    if (any) SendMessage(flags,CB_SETCURSEL,monitor.diagnostics.moments.size()-1,0);
     message = reason;
     SetWindowText(toggle,L"Start monitoring");
     EnableWindow(picker,TRUE);
@@ -43,7 +54,11 @@ void refresh() {
         SendMessage(picker,CB_ADDSTRING,0,LPARAM(next[i].name.c_str()));
         if (next[i].id == id) match=i;
     }
-    if (running && match<0) stop(L"Input disconnected. Select a microphone.");
+    if (running && match<0) {
+        monitor.stop();
+        if (monitor.history.total) monitor.diagnostics.flag(Lost,monitor.history.total,monitor.history);
+        stop(L"Input disconnected. Select a microphone.");
+    }
     sources = std::move(next);
     SendMessage(picker,CB_SETCURSEL,match<0 ? 0 : match,0);
     EnableWindow(toggle,!sources.empty());
@@ -51,13 +66,13 @@ void refresh() {
     else if (id.empty()) message=L"Ready";
 }
 
-void play() {
+void play(const History& audio) {
     if (replayEnd) {
         cancelReplay();
         message=L"Replay stopped";
         return;
     }
-    auto samples = monitor.history.mono();
+    auto samples = audio.mono();
     int peak = 0;
     for (int sample : samples) peak = std::max(peak, std::abs(sample));
     if (peak < 8) {
@@ -98,7 +113,7 @@ void paint(HWND window) {
     PAINTSTRUCT ps;
     HDC target=BeginPaint(window,&ps);
     HDC dc=CreateCompatibleDC(target);
-    HBITMAP bitmap=CreateCompatibleBitmap(target,640,410);
+    HBITMAP bitmap=CreateCompatibleBitmap(target,640,538);
     auto oldBitmap=SelectObject(dc,bitmap);
     SetBkMode(dc,TRANSPARENT);
     auto fill=[&](int x,int y,int w,int h,COLORREF color) {
@@ -111,18 +126,25 @@ void paint(HWND window) {
         SetTextColor(dc,color);
         TextOut(dc,x,y,text.c_str(),int(text.size()));
     };
-    fill(0,0,640,410,RGB(12,18,29));
+    fill(0,0,640,538,RGB(12,18,29));
     label(26,16,L"SoundCheck",mint,title);
     label(410,29,L"MICROPHONE MONITOR",muted,normal);
     fill(26,119,588,139,RGB(23,34,49));
     std::array<int,144> peaks{};
     size_t frames;
     unsigned channels, gaps;
+    int issue, score, level;
+    size_t count;
     {
         std::lock_guard guard(monitor.lock);
         frames=monitor.history.total;
         channels=monitor.channels;
         gaps=monitor.gaps;
+        const auto& stats=monitor.diagnostics;
+        issue=stats.active();
+        level=stats.level;
+        score=stats.score;
+        count=stats.moments.size();
         for(size_t i=0; i<std::min(frames,peaks.size()*320); ++i) {
             auto f=monitor.history.back(i);
             auto& peak=peaks[143-i/320];
@@ -142,7 +164,14 @@ void paint(HWND window) {
     label(26,365,channels==2 ? L"Stereo input   /   16 kHz mono replay" :
           L"16 kHz mono replay",muted,normal);
     label(426,365,L"Restart clears audio",muted,normal);
-    BitBlt(target,0,0,640,410,dc,0,0,SRCCOPY);
+    auto points=score<0 ? std::wstring(L"--") : std::to_wstring(score);
+    label(26,399,L"Signal score   "+points+L" / 100",mint,normal);
+    label(250,399,frames>=rate/10 ? std::to_wstring(level)+L" dBFS" : L"-- dBFS",muted,normal);
+    label(424,399,L"Saved flags   "+std::to_wstring(count)+L" / 5",muted,normal);
+    if (issue>=0) label(26,431,advice[issue],RGB(255,191,105),normal);
+    else label(26,431,running ? L"Stop to replay flagged moments." :
+               (count ? L"Select a flagged moment to replay it." : L"No flagged moments."),muted,normal);
+    BitBlt(target,0,0,640,538,dc,0,0,SRCCOPY);
     SelectObject(dc,oldBitmap);
     DeleteObject(bitmap);
     DeleteDC(dc);
@@ -161,6 +190,9 @@ LRESULT CALLBACK handler(HWND w,UINT event,WPARAM key,LPARAM info) {
         picker=control(L"COMBOBOX",L"",26,74,588,300,CBS_DROPDOWNLIST|WS_VSCROLL);
         toggle=control(L"BUTTON",L"Start monitoring",26,310,286,40,WS_DISABLED);
         replay=control(L"BUTTON",L"Replay buffer",326,310,288,40,WS_DISABLED);
+        flags=control(L"COMBOBOX",L"",26,467,446,220,CBS_DROPDOWNLIST|WS_DISABLED|WS_VSCROLL);
+        SendMessage(flags,CB_SETDROPPEDWIDTH,580,0);
+        playFlag=control(L"BUTTON",L"Play flag",482,463,132,34,WS_DISABLED);
         SetTimer(w,1,40,nullptr);
         SetTimer(w,2,1500,nullptr);
         PostMessage(w,WM_TIMER,2,0);
@@ -172,6 +204,9 @@ LRESULT CALLBACK handler(HWND w,UINT event,WPARAM key,LPARAM info) {
             else if (selected()>=0) {
                 cancelReplay();
                 wave.clear();
+                SendMessage(flags,CB_RESETCONTENT,0,0);
+                EnableWindow(flags,FALSE);
+                EnableWindow(playFlag,FALSE);
                 EnableWindow(replay,FALSE);
                 EnableWindow(picker,FALSE);
                 SetWindowText(toggle,L"Stop monitoring");
@@ -179,7 +214,14 @@ LRESULT CALLBACK handler(HWND w,UINT event,WPARAM key,LPARAM info) {
                 running=true;
                 monitor.start(sources[selected()].id);
             }
-        } else if ((HWND)info==replay && !running) play();
+        } else if ((HWND)info==replay && !running) play(monitor.history);
+        else if ((HWND)info==playFlag && !running && HIWORD(key)==BN_CLICKED) {
+            auto index=SendMessage(flags,CB_GETCURSEL,0,0);
+            if (index>=0 && size_t(index)<monitor.diagnostics.moments.size()) {
+                cancelReplay();
+                play(monitor.diagnostics.moments[index].audio);
+            }
+        }
         return 0;
     case WM_TIMER:
         if (replayEnd && GetTickCount64() >= replayEnd) {
@@ -233,7 +275,7 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int show) try {
     wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
     if (!RegisterClass(&wc)) return 1;
     DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;
-    RECT size{0,0,640,410};
+    RECT size{0,0,640,538};
     AdjustWindowRect(&size,style,FALSE);
     HWND window=CreateWindow(wc.lpszClassName,L"SoundCheck",style,CW_USEDEFAULT,CW_USEDEFAULT,
                              size.right-size.left,size.bottom-size.top,nullptr,nullptr,app,nullptr);

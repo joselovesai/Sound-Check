@@ -92,9 +92,12 @@ struct History {
     }
 };
 
+#include "diagnostics.h"
+
 struct Monitor {
     std::mutex lock;
     History history;
+    Diagnostics diagnostics;
     unsigned channels = 0;
     HRESULT status = S_FALSE;
     unsigned gaps = 0;
@@ -108,6 +111,7 @@ struct Monitor {
     void start(std::wstring id) {
         stop();
         history = {};
+        diagnostics = {};
         gaps = channels = 0;
         status = S_FALSE;
         worker = std::jthread([this,id](std::stop_token cancel) {
@@ -116,6 +120,7 @@ struct Monitor {
                 capture(id, cancel);
             } catch (HRESULT error) {
                 std::lock_guard guard(lock);
+                if (history.total) diagnostics.flag(Lost,history.total,history);
                 status = error;
             }
         });
@@ -172,9 +177,11 @@ struct Monitor {
             lastPacket = std::chrono::steady_clock::now();
             {
                 std::lock_guard guard(lock);
-                if (history.total && (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)) ++gaps;
+                bool gap = history.total && (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY);
+                if (gap) ++gaps;
                 history.append(flags & AUDCLNT_BUFFERFLAGS_SILENT ? nullptr :
                                reinterpret_cast<short*>(bytes), frames, count);
+                diagnostics.analyze(history,count,gap);
                 channels = count;
                 status = S_OK;
             }

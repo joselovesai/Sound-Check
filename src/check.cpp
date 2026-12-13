@@ -30,6 +30,9 @@ int main(int argc, char**) try {
     for (Monitor* m : {&first, &second}) {
         printf("status %08lx channels %u frames %zu retained %zu gaps %u\n",
                m->status,m->channels,m->history.total,m->history.mono().size(),m->gaps);
+        printf("score %d, retained flags %zu, processed frames %zu\n",
+               m->diagnostics.score,m->diagnostics.moments.size(),m->diagnostics.processed);
+        if (m->history.total-m->diagnostics.processed>=Diagnostics::block) return 7;
         if (m->status!=S_OK || m->history.total<=30*rate) return 4;
     }
     return 0;
